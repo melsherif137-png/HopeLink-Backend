@@ -5,38 +5,500 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+  schemas  = ["blood", "core", "donations", "fulfillment"]
 }
 
-model User {
-  id        Int      @id @default(autoincrement())
-  firstName String
-  lastName  String
-  age       Int
-  email     String   @unique
-  password  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  refreshTokens RefreshToken[]
+model blood_assessments {
+  assessment_id         Int                     @id @default(autoincrement())
+  user_id               Int
+  facility_id           Int
+  questionnaire_answers Json
+  hemoglobin_level      Decimal                 @db.Decimal(4, 2)
+  blood_pressure        String                  @db.VarChar(20)
+  eligibility_status    eligibility_status_enum
+  next_eligible_date    DateTime?               @db.Date
+  facilities            facilities              @relation(fields: [facility_id], references: [facility_id], onUpdate: NoAction, map: "fk_assessments_facility")
+  users                 users                   @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_assessments_user")
+
+  @@schema("blood")
 }
 
-model Donation {
-  id        Int      @id @default(autoincrement())
-  title     String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model blood_demand_forecasts {
+  forecast_id     Int                   @id @default(autoincrement())
+  facility_id     Int
+  blood_group     full_blood_group_enum
+  forecast_date   DateTime              @db.Date
+  predicted_units Int
+  facilities      facilities            @relation(fields: [facility_id], references: [facility_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_forecasts_facility")
+
+  @@schema("blood")
 }
 
-model RefreshToken {
-  id        Int      @id @default(autoincrement())
-  token     String   @unique
-  userId    Int  
-  user User @relation(fields: [userId], references: [id])
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+model blood_donor_profiles {
+  profile_id         Int              @id @default(autoincrement())
+  user_id            Int              @unique
+  blood_group        blood_group_enum
+  rh_factor          rh_factor_enum
+  last_donation_date DateTime?        @db.Date
+  is_available       Boolean?         @default(true)
+  users              users            @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_donor_profiles_user")
+
+  @@schema("blood")
 }
-model BlacklistedToken {
-  id        Int      @id @default(autoincrement())
-  token     String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+
+model blacklisted_tokens {
+  id         Int       @id @default(autoincrement())
+  token      String    @unique
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  @@schema("core")
+}
+
+model facilities {
+  facility_id            Int                      @id @default(autoincrement())
+  name                   String                   @db.VarChar(150)
+  facility_type          facility_type_enum
+  governorate            String                   @db.VarChar(100)
+  address                String
+  latitude               Decimal?                 @db.Decimal(9, 6)
+  longitude              Decimal?                 @db.Decimal(9, 6)
+  is_verified            Boolean?                 @default(false)
+  blood_assessments      blood_assessments[]
+  blood_demand_forecasts blood_demand_forecasts[]
+  facility_phones        facility_phones[]
+  users                  users[]
+  donation_items         donation_items[]
+  deliveries             deliveries[]
+
+  @@schema("core")
+}
+
+model facility_phones {
+  facility_id   Int
+  contact_phone String     @db.VarChar(20)
+  facilities    facilities @relation(fields: [facility_id], references: [facility_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_facility_phones_facility")
+
+  @@id([facility_id, contact_phone])
+  @@schema("core")
+}
+
+model notifications {
+  notification_id Int              @id @default(autoincrement())
+  user_id         Int
+  title           String           @db.VarChar(150)
+  body            String
+  module_type     module_type_enum
+  reference_id    Int?
+  is_read         Boolean?         @default(false)
+  created_at      DateTime?        @default(now()) @db.Timestamp(6)
+  users           users            @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_notifications_user")
+
+  @@schema("core")
+}
+
+model refresh_tokens {
+  id         Int       @id @default(autoincrement())
+  token      String    @unique
+  user_id    Int
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+  users      users     @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@schema("core")
+}
+
+model user_documents {
+  document_id         Int                            @id @default(autoincrement())
+  user_id             Int
+  document_type       document_type_enum
+  file_url            String
+  verification_status core_verification_status_enum? @default(Pending)
+  uploaded_at         DateTime?                      @default(now()) @db.Timestamp(6)
+  users               users                          @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_user_documents_user")
+
+  @@schema("core")
+}
+
+model user_phones {
+  user_id Int
+  phone   String @db.VarChar(20)
+  users   users  @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_user_phones_user")
+
+  @@id([user_id, phone])
+  @@schema("core")
+}
+
+model user_roles {
+  user_id Int
+  role    role_enum
+  users   users     @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_user_roles_user")
+
+  @@id([user_id, role])
+  @@schema("core")
+}
+
+model users {
+  user_id              Int                   @id @default(autoincrement())
+  first_name           String                @db.VarChar(50)
+  last_name            String                @db.VarChar(50)
+  email                String                @unique @db.VarChar(150)
+  password_hash        String
+  national_id_hash     String                @unique @db.VarChar(255)
+  fcm_token            String?
+  account_status       account_status_enum?  @default(Pending_Verification)
+  facility_id          Int?
+  created_at           DateTime?             @default(now()) @db.Timestamp(6)
+  blood_assessments    blood_assessments[]
+  blood_donor_profiles blood_donor_profiles?
+  notifications        notifications[]
+  refresh_tokens       refresh_tokens[]
+  user_documents       user_documents[]
+  user_phones          user_phones[]
+  user_roles           user_roles[]
+  facilities           facilities?           @relation(fields: [facility_id], references: [facility_id], onUpdate: NoAction, map: "fk_users_facility")
+  donation_items       donation_items[]
+  item_inspections     item_inspections[]
+  requests             requests[]
+
+  @@schema("core")
+}
+
+model device_specifications {
+  spec_id              Int            @id @default(autoincrement())
+  item_id              Int            @unique
+  device_model         String         @db.VarChar(150)
+  serial_number        String?        @db.VarChar(100)
+  power_requirements   String?        @db.VarChar(100)
+  accessories_included String?
+  donation_items       donation_items @relation(fields: [item_id], references: [item_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_device_specs_item")
+
+  @@schema("donations")
+}
+
+model donation_approvals {
+  approval_id      Int                   @id @default(autoincrement())
+  item_id          Int                   @unique
+  hospital_status  decision_status_enum? @default(Pending)
+  cairo_ref_number String?               @unique @db.VarChar(100)
+  cairo_status     decision_status_enum? @default(Pending)
+  decision_date    DateTime?             @db.Timestamp(6)
+  donation_items   donation_items        @relation(fields: [item_id], references: [item_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_approvals_item")
+
+  @@schema("donations")
+}
+
+model donation_documents {
+  doc_id         Int                     @id @default(autoincrement())
+  item_id        Int
+  doc_type       donations_doc_type_enum
+  file_url       String
+  uploaded_at    DateTime?               @default(now()) @db.Timestamp(6)
+  donation_items donation_items          @relation(fields: [item_id], references: [item_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_donation_docs_item")
+
+  @@schema("donations")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model donation_items {
+  item_id               Int                    @id @default(autoincrement())
+  donor_id              Int
+  facility_id           Int?
+  category              category_enum
+  title                 String                 @db.VarChar(150)
+  description           String?
+  quantity              Int
+  condition_status      condition_status_enum
+  expiry_date           DateTime?              @db.Date
+  batch_number          String?                @db.VarChar(100)
+  approval_stage        approval_stage_enum?   @default(AI_Checked)
+  created_at            DateTime?              @default(now()) @db.Timestamp(6)
+  device_specifications device_specifications?
+  donation_approvals    donation_approvals?
+  donation_documents    donation_documents[]
+  users                 users                  @relation(fields: [donor_id], references: [user_id], onUpdate: NoAction, map: "fk_donation_items_donor")
+  facilities            facilities?            @relation(fields: [facility_id], references: [facility_id], onUpdate: NoAction, map: "fk_donation_items_facility")
+  item_inspections      item_inspections?
+  medicine_ocr_logs     medicine_ocr_logs?
+  deliveries            deliveries[]
+
+  @@schema("donations")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model item_inspections {
+  inspection_id    Int            @id @default(autoincrement())
+  item_id          Int            @unique
+  inspector_id     Int
+  has_warranty     Boolean?       @default(false)
+  warranty_expiry  DateTime?      @db.Date
+  functional_score Int?
+  inspector_notes  String?
+  inspected_at     DateTime?      @default(now()) @db.Timestamp(6)
+  users            users          @relation(fields: [inspector_id], references: [user_id], onUpdate: NoAction, map: "fk_inspections_inspector")
+  donation_items   donation_items @relation(fields: [item_id], references: [item_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_inspections_item")
+
+  @@schema("donations")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model medicine_ocr_logs {
+  ocr_id           Int            @id @default(autoincrement())
+  item_id          Int            @unique
+  extracted_name   String?        @db.VarChar(150)
+  extracted_expiry DateTime?      @db.Date
+  extracted_batch  String?        @db.VarChar(100)
+  confidence_score Decimal?       @db.Decimal(5, 2)
+  is_expired_flag  Boolean?       @default(false)
+  processed_at     DateTime?      @default(now()) @db.Timestamp(6)
+  donation_items   donation_items @relation(fields: [item_id], references: [item_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_ocr_logs_item")
+
+  @@schema("donations")
+}
+
+model deliveries {
+  delivery_id          Int                   @id @default(autoincrement())
+  request_id           Int
+  facility_id          Int?
+  item_id              Int?
+  delivery_status      delivery_status_enum? @default(Pending_Pickup)
+  proof_of_receipt_url String?
+  delivered_at         DateTime?             @db.Timestamp(6)
+  facilities           facilities?           @relation(fields: [facility_id], references: [facility_id], onUpdate: NoAction, map: "fk_deliveries_facility")
+  donation_items       donation_items?       @relation(fields: [item_id], references: [item_id], onUpdate: NoAction, map: "fk_deliveries_item")
+  requests             requests              @relation(fields: [request_id], references: [request_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_deliveries_request")
+
+  @@schema("fulfillment")
+}
+
+model request_documents {
+  doc_id              Int                                   @id @default(autoincrement())
+  request_id          Int
+  document_type       fulfillment_doc_type_enum
+  file_url            String
+  verification_status fulfillment_verification_status_enum? @default(Pending)
+  requests            requests                              @relation(fields: [request_id], references: [request_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_request_docs_request")
+
+  @@schema("fulfillment")
+}
+
+model requests {
+  request_id        Int                  @id @default(autoincrement())
+  user_id           Int
+  request_type      request_type_enum
+  priority          priority_enum?       @default(Normal)
+  status            request_status_enum? @default(Open)
+  latitude          Decimal?             @db.Decimal(9, 6)
+  longitude         Decimal?             @db.Decimal(9, 6)
+  deliveries        deliveries[]
+  request_documents request_documents[]
+  users             users                @relation(fields: [user_id], references: [user_id], onUpdate: NoAction, map: "fk_requests_user")
+  smart_matches     smart_matches[]
+
+  @@schema("fulfillment")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model smart_matches {
+  match_id     Int                @id @default(autoincrement())
+  request_id   Int
+  match_score  Decimal            @db.Decimal(5, 2)
+  distance_km  Decimal            @db.Decimal(8, 2)
+  match_status match_status_enum? @default(Suggested)
+  requests     requests           @relation(fields: [request_id], references: [request_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_smart_matches_request")
+
+  @@schema("fulfillment")
+}
+
+enum blood_group_enum {
+  A
+  B
+  AB
+  O
+
+  @@schema("blood")
+}
+
+enum eligibility_status_enum {
+  Eligible
+  Temporarily_Deferred
+  Permanently_Deferred
+
+  @@schema("blood")
+}
+
+enum full_blood_group_enum {
+  A_POS  @map("A+")
+  A_NEG  @map("A-")
+  B_POS  @map("B+")
+  B_NEG  @map("B-")
+  AB_POS @map("AB+")
+  AB_NEG @map("AB-")
+  O_POS  @map("O+")
+  O_NEG  @map("O-")
+
+  @@schema("blood")
+}
+
+enum rh_factor_enum {
+  POSITIVE @map("+")
+  NEGATIVE @map("-")
+
+  @@schema("blood")
+}
+
+enum account_status_enum {
+  Active
+  Pending_Verification
+  Suspended
+
+  @@schema("core")
+}
+
+enum document_type_enum {
+  National_ID
+  Social_Research
+  Medical_Report
+  Work_ID
+
+  @@schema("core")
+}
+
+enum facility_type_enum {
+  Hospital
+  Blood_Bank
+  Pharmacy
+  Charity
+
+  @@schema("core")
+}
+
+enum module_type_enum {
+  Blood
+  Medicine
+  Device
+  System
+
+  @@schema("core")
+}
+
+enum role_enum {
+  Donor
+  Beneficiary
+  Facility_Staff
+  Admin
+
+  @@schema("core")
+}
+
+enum core_verification_status_enum {
+  Pending
+  Approved
+  Rejected
+
+  @@map("verification_status_enum")
+  @@schema("core")
+}
+
+enum approval_stage_enum {
+  AI_Checked
+  Hospital_Review
+  Cairo_Pending
+  Approved
+  Rejected
+
+  @@schema("donations")
+}
+
+enum category_enum {
+  Medicine
+  Medical_Device
+
+  @@schema("donations")
+}
+
+enum condition_status_enum {
+  New_Sealed
+  Used_Like_New
+  Used_Good
+
+  @@schema("donations")
+}
+
+enum decision_status_enum {
+  Pending
+  Approved
+  Rejected
+
+  @@schema("donations")
+}
+
+enum donations_doc_type_enum {
+  Donation_Letter
+  Warranty_Cert
+  Package_Photo
+
+  @@map("doc_type_enum")
+  @@schema("donations")
+}
+
+enum delivery_status_enum {
+  Pending_Pickup
+  In_Transit
+  Delivered
+  Failed
+
+  @@schema("fulfillment")
+}
+
+enum fulfillment_doc_type_enum {
+  Prescription
+  Medical_Report
+  Hospital_Stamp
+
+  @@map("doc_type_enum")
+  @@schema("fulfillment")
+}
+
+enum match_status_enum {
+  Suggested
+  Accepted
+  Declined
+  Expired
+
+  @@schema("fulfillment")
+}
+
+enum priority_enum {
+  Normal
+  Urgent
+  Critical
+
+  @@schema("fulfillment")
+}
+
+enum request_status_enum {
+  Open
+  Matched
+  Partially_Fulfilled
+  Completed
+  Cancelled
+
+  @@schema("fulfillment")
+}
+
+enum request_type_enum {
+  Blood
+  Medicine
+  Medical_Device
+
+  @@schema("fulfillment")
+}
+
+enum fulfillment_verification_status_enum {
+  Pending
+  Approved
+  Rejected
+
+  @@map("verification_status_enum")
+  @@schema("fulfillment")
 }
