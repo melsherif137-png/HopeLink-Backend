@@ -1,171 +1,158 @@
-const prisma = require("../config/prisma");
-const AppError = require("../utils/AppError");
+const crypto = require("crypto");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
+const prisma = require("../config/prisma");
+const AppError = require("../utils/AppError");
 
-// REGISTER
+// Removes the hashes before sending the user to the client
+const toSafeUser = ({ password_hash, national_id_hash, ...user }) => user;
+
+const hashNationalId = (nationalId) =>
+  crypto
+    .createHmac("sha256", process.env.NATIONAL_ID_SECRET)
+    .update(nationalId)
+    .digest("hex");
+
 const register = async (req, res) => {
-  const { firstName, lastName, age, email, password } = req.body;
+  const { firstName, lastName, email, password, nationalId } = req.body;
+  const national_id_hash = hashNationalId(nationalId);
 
-  if (await prisma.user.findUnique({ where: { email } })) {
-    throw new AppError("البريد الإلكتروني مستخدم بالفعل", 400);
+  const existing = await prisma.users.findFirst({
+    where: { OR: [{ email }, { national_id_hash }] },
+  });
+  if (existing) {
+    throw new AppError("البريد الإلكتروني أو الرقم القومي مستخدم بالفعل", 400);
   }
 
-  const hashedPassword = await bcrypt.hash(password, 12);
-
-  const newUser = await prisma.user.create({
+  const newUser = await prisma.users.create({
     data: {
-      firstName,
-      lastName,
-      age,
+      first_name: firstName,
+      last_name: lastName,
       email,
-      password: hashedPassword,
+      password_hash: await bcrypt.hash(password, 12),
+      national_id_hash,
+      user_roles: { create: { role: "Donor" } },
     },
+    include: { user_roles: true },
   });
-  const { password: _, ...safeUser } = newUser; // Exclude password from the user object
-  res.json(safeUser);
+
+  res.status(201).json(toSafeUser(newUser));
 };
 
-// LOGIN
 const login = async (req, res) => {
   const { email, password } = req.body;
 
-  const user = await prisma.user.findUnique({
-    where: {
-      email,
-    },
+  const user = await prisma.users.findUnique({
+    where: { email },
+    include: { user_roles: true },
   });
-
   if (!user) {
     throw new AppError("المستخدم غير موجود", 404);
   }
-  const isMatching = await bcrypt.compare(password, user.password);
-
-  if (!isMatching) {
+  if (!(await bcrypt.compare(password, user.password_hash))) {
     throw new AppError("كلمة المرور غير صحيحة", 401);
   }
 
-  const accessToken = jwt.sign({ id: user.id }, process.env.JWT_ACCESS_SECRET, {
-    expiresIn: "15m",
-  });
+  const accessToken = jwt.sign(
+    { id: user.user_id },
+    process.env.JWT_ACCESS_SECRET,
+    { expiresIn: "15m" },
+  );
   const refreshToken = jwt.sign(
-    { id: user.id },
+    { id: user.user_id },
     process.env.JWT_REFRESH_SECRET,
     { expiresIn: "7d" },
   );
-  const { password: _, ...safeUser } = user; // Exclude password from the user object
 
-  await prisma.refreshToken.create({
-    data: {
-      token: refreshToken,
-      userId: user.id,
-    },
+  await prisma.refresh_tokens.create({
+    data: { token: refreshToken, user_id: user.user_id },
   });
 
   res.json({
     message: "تم تسجيل الدخول بنجاح",
-    user: safeUser,
+    user: toSafeUser(user),
     accessToken,
     refreshToken,
   });
 };
 
 const getProfile = async (req, res) => {
-  const users = await prisma.user.findMany();
-  res.json({ message: "تم تسجيل الدخول بنجاح", users });
+  const user = await prisma.users.findUnique({
+    where: { user_id: req.user.id },
+    include: { user_roles: true },
+  });
+  if (!user) {
+    throw new AppError("المستخدم غير موجود", 404);
+  }
+  res.json({ user: toSafeUser(user) });
 };
 
 const refreshToken = async (req, res) => {
   const { refreshToken: token } = req.body;
-
   if (!token) {
     throw new AppError("رمز التحديث مفقود", 400);
   }
 
   let decoded;
-
   try {
     decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
-  } catch (error) {
+  } catch {
     throw new AppError("رمز التحديث غير صالح أو منتهي", 401);
   }
 
-  const storedToken = await prisma.refreshToken.findUnique({
-    where: {
-      token: token,
-    },
+  const storedToken = await prisma.refresh_tokens.findUnique({
+    where: { token },
   });
-
   if (!storedToken) {
     throw new AppError("رمز التحديث غير موجود", 401);
   }
 
-  // 4. إنشاء Access Token جديد
   const accessToken = jwt.sign(
     { id: decoded.id },
     process.env.JWT_ACCESS_SECRET,
     { expiresIn: "15m" },
   );
 
-  // 5. إرسال التوكن الجديد
-  res.status(200).json({
-    success: true,
-    message: "تم تجديد رمز الوصول بنجاح",
-    accessToken,
-  });
+  res.json({ success: true, accessToken });
 };
 
 const logout = async (req, res) => {
   const { refreshToken } = req.body;
-
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     throw new AppError("Access token is required", 401);
   }
-
-  const accessToken = authHeader.split(" ")[1];
-
   if (!refreshToken) {
     throw new AppError("Refresh token is required", 400);
   }
+  const accessToken = authHeader.split(" ")[1];
 
   let decodedRefresh;
   let decodedAccess;
-
   try {
     decodedRefresh = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
-
     decodedAccess = jwt.verify(accessToken, process.env.JWT_ACCESS_SECRET);
-  } catch (error) {
+  } catch {
     throw new AppError("Invalid or expired token", 401);
   }
 
-  const storedToken = await prisma.refreshToken.findUnique({
+  const storedToken = await prisma.refresh_tokens.findUnique({
     where: { token: refreshToken },
   });
-
-  if (!storedToken || storedToken.userId !== decodedRefresh.id) {
+  if (!storedToken || storedToken.user_id !== decodedRefresh.id) {
     throw new AppError("Refresh token not found", 401);
   }
-
   if (decodedAccess.id !== decodedRefresh.id) {
     throw new AppError("Tokens do not belong to the same user", 401);
   }
 
   await prisma.$transaction([
-    prisma.refreshToken.delete({
-      where: { token: refreshToken },
-    }),
-
-    prisma.blacklistedToken.create({
-      data: { token: accessToken },
-    }),
+    prisma.refresh_tokens.delete({ where: { token: refreshToken } }),
+    prisma.blacklisted_tokens.create({ data: { token: accessToken } }),
   ]);
 
-  res.status(200).json({
-    success: true,
-    message: "تم تسجيل الخروج بنجاح",
-  });
+  res.json({ success: true, message: "تم تسجيل الخروج بنجاح" });
 };
+
 module.exports = { register, login, getProfile, refreshToken, logout };

@@ -5,7 +5,9 @@ const registerValidator = [
 
   body("lastName").notEmpty().withMessage("اسم العائلة مطلوب"),
 
-  body("age").isInt({ min: 1 }).withMessage("يجب إدخال عمر صحيح"),
+  body("nationalId")
+    .matches(/^\d{14}$/)
+    .withMessage("الرقم القومي لازم يكون 14 رقم"),
 
   body("email").isEmail().withMessage("يجب إدخال بريد إلكتروني صحيح"),
 

@@ -23,7 +23,7 @@ const verifyToken = async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
 
-    const blacklistedToken = await prisma.blacklistedToken.findUnique({
+    const blacklistedToken = await prisma.blacklisted_tokens.findUnique({
       where: { token },
     });
 
